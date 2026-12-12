@@ -14,7 +14,8 @@ Kasa updates itself: when a new version is published it tells you, and **Kasa+U*
 
 ## What works today (beta)
 - Speech with Windows voices (SAPI5 / OneCore) and Eloquence (your own licensed IBMTTS copy), with
-  Ghanaian names and places in the pronunciation dictionary
+  Ghanaian names and places in the pronunciation dictionary, and the AltIBMTTSDictionaries word fixes by
+  Mohamed00 built in
 - Focus reading in Windows, File Explorer, Office, Chrome, Edge and apps built on web views
 - Browse mode for web pages with quick navigation (H, K, B, E, F and more); fields only take keys when you
   press Enter, like NVDA

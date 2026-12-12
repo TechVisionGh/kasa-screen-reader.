@@ -7,7 +7,8 @@ phonetic code (SPR) written as ```[.1ko.0fi]`` (digits mark stress: 1 primary, 2
 0 unstressed; '.' separates syllables).
 
 Kasa merges, in order, so later entries win:
-  1. community dictionaries the user installed (e.g. AltIBMTTSDictionaries enumain.dic / enuroot.dic),
+  1. community dictionaries: a copy the user installed (e.g. AltIBMTTSDictionaries enumain.dic / enuroot.dic)
+     if there is one, otherwise the copy that ships inside Kasa (BUNDLED_DIR),
   2. Kasa's Ghanaian entries below,
   3. the user's own files kasa-main.dic / kasa-root.dic (edit with Kasa+Shift+D).
 
@@ -19,6 +20,9 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
+
+# The AltIBMTTSDictionaries set ships inside Kasa, so Eloquence sounds right from the first start.
+BUNDLED_DIR = Path(__file__).resolve().parent / "dictionaries"
 
 LANG_PREFIX = {65536: "enu", 65537: "eng", 131072: "esp", 131073: "esm", 196608: "fra", 196609: "frc",
                262144: "deu", 327680: "ita", 458752: "ptb", 589824: "fin"}
@@ -115,7 +119,8 @@ def build_dictionaries(folder: Path, dialect: int, search_dirs: Iterable[Path] =
     """Merge community + Kasa + user entries into files ECI can load. Returns {'main','root','abbr'} paths."""
     prefix = LANG_PREFIX.get(dialect, "enu")
     user_main, user_root = ensure_user_files(folder)
-    dirs = [folder / "community"] + [Path(d) for d in search_dirs]
+    # A copy the user installed wins; the copy shipped inside Kasa is the fallback.
+    dirs = [folder / "community"] + [Path(d) for d in search_dirs] + [BUNDLED_DIR]
 
     def community(kind: str) -> List[Tuple[str, str]]:
         for d in dirs:

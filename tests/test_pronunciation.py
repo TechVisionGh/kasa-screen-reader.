@@ -69,6 +69,28 @@ class TestEloquenceDictionaries(unittest.TestCase):
             self.assertEqual(main["Kofi"], "Kohfee")  # user beats Kasa
             self.assertIn("kwame", dict(parse_dic(paths["root"].read_text(encoding="cp1252"))))
 
+    def test_bundled_dictionaries_used_when_none_installed(self):
+        from kasa_sr.speech.eloquence_dict import BUNDLED_DIR
+        self.assertTrue((BUNDLED_DIR / "enumain.dic").is_file())
+        self.assertTrue((BUNDLED_DIR / "enuroot.dic").is_file())
+        bundled_root = dict(parse_dic((BUNDLED_DIR / "enuroot.dic").read_text(encoding="cp1252")))
+        self.assertGreater(len(bundled_root), 100)
+        word = next(iter(bundled_root))
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = build_dictionaries(Path(tmp), 65536)
+            root = dict(parse_dic(paths["root"].read_text(encoding="cp1252")))
+            self.assertEqual(root[word], bundled_root[word])
+            main = dict(parse_dic(paths["main"].read_text(encoding="cp1252")))
+            self.assertEqual(main["Kofi"], KASA_MAIN["Kofi"])  # Kasa's Ghanaian entries still win
+
+    def test_installed_community_copy_beats_bundled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "community").mkdir()
+            (folder / "community" / "enuroot.dic").write_bytes(b"onlyhere\t`[.1on.0li]\r\n")
+            root = dict(parse_dic(build_dictionaries(folder, 65536)["root"].read_text(encoding="cp1252")))
+            self.assertEqual(root, {"onlyhere": "`[.1on.0li]"})
+
     def test_non_english_dialect_gets_no_english_entries(self):
         with tempfile.TemporaryDirectory() as tmp:
             paths = build_dictionaries(Path(tmp), 131072)

@@ -1,0 +1,10 @@
+Pronunciation dictionaries for Eloquence (IBMTTS 6.7), US English
+
+These files come from AltIBMTTSDictionaries by Mohamed00:
+https://github.com/Mohamed00/AltIBMTTSDictionaries
+Source commit 945feffff25c26f657534e675032975eef06b80f (8 December 2026).
+
+They are included in Kasa Screen Reader with the author's permission. The author develops them
+together with Tech Vision GH. Corrections to these words belong in the author's project; your own
+changes go in kasa-main.dic and kasa-root.dic (Kasa+Shift+D), which always win over these files.
+If you install your own copy in Kasa's community dictionary folder, Kasa uses that copy instead.
