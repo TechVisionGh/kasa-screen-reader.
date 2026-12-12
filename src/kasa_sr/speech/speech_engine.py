@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -89,7 +90,13 @@ class SpeechEngine:
         self.active_audio_device: str = self.primary_audio_device
         self.synth_healthy: bool = True
         self._next_id: int = 1
-        self.recovery_events: List[str] = []
+        self.recovery_events: Deque[str] = deque(maxlen=50)
+        self.repeat_hang_window_s = 30.0   # the same voice hanging twice this close together: use the next one
+        self.retry_preferred_after_s = 60.0
+        self._last_hang_index: Optional[int] = None
+        self._last_hang_at = 0.0
+        self._left_preferred_at: Optional[float] = None
+        self._preferred_index = 0
         self.history_review_index: Optional[int] = None
 
         self._backend_factories: List[Callable[[], SpeechBackend]] = []
@@ -101,6 +108,9 @@ class SpeechEngine:
         """Start the first working backend in ``factories``; later entries are fallbacks."""
         self._backend_factories = list(factories)
         self._backend_index = 0
+        self._preferred_index = 0
+        self._left_preferred_at = None
+        self._last_hang_index, self._last_hang_at = None, 0.0
         return self._start_backend()
 
     def _start_backend(self) -> str:
@@ -192,7 +202,7 @@ class SpeechEngine:
         """Watchdog tick: restart speech if the synthesizer hung. Returns a message if it recovered."""
         if self.worker is not None and not self.worker.is_healthy():
             return self.recover_audio_or_synth("Synthesizer hang detected by watchdog")
-        return None
+        return self.try_preferred_backend()
 
     # ---------------------------------------------------------------- speak
     def _record(self, norm, priority: SpeechPriority, status: UtteranceStatus, app_name: str) -> UtteranceRecord:
@@ -253,6 +263,11 @@ class SpeechEngine:
             self.current_utterance = None
 
     def stop(self) -> None:
+        # Silence first, without waiting for the lock: another thread may be in the middle of a slow speech
+        # call or a voice restart, and Ctrl must still cut the voice off at once.
+        w = self.worker
+        if w is not None:
+            w.cancel()
         with self._lock:
             if self.current_utterance is not None:
                 self.current_utterance.status = UtteranceStatus.INTERRUPTED
@@ -320,22 +335,66 @@ class SpeechEngine:
             return msg
 
     def recover_audio_or_synth(self, reason: str) -> str:
+        """Bring speech back after a hang. Never leaves the user silent if a voice that makes sound can start.
+
+        1. A voice that hangs is first restarted as itself: a fresh copy usually works (for example after a
+           Bluetooth headset reconnects).
+        2. Only if the same voice hangs again within ``repeat_hang_window_s`` does Kasa move to the next one.
+        3. Having left the chosen voice because of a hang, Kasa tries it again later (``check_health``).
+        """
         with self._lock:
             self.synth_healthy = True
             self.active_audio_device = self.fallback_audio_device
             self.studio.select_voice(self.studio.fallback_voice_id)
             if self._backend_factories:
-                # Abandon the hung worker (daemon thread) and start the next backend, wrapping round once.
+                now = time.monotonic()
+                hung_index = self._backend_index
+                again = (self._last_hang_index == hung_index
+                         and now - self._last_hang_at < self.repeat_hang_window_s)
+                self._last_hang_index, self._last_hang_at = hung_index, now
+                # Abandon the hung worker (daemon thread) and start a fresh one.
                 hung = self.worker
                 self.worker = None
                 if hung is not None:
                     hung.close()
-                self._backend_index = (self._backend_index + 1) % len(self._backend_factories)
+                if again:
+                    self._backend_index = (hung_index + 1) % len(self._backend_factories)
+                if hung_index == self._preferred_index and self._backend_index != hung_index:
+                    self._left_preferred_at = now  # left the chosen voice because it hung: try it again later
                 self._start_backend()
+                if self.worker is None and self._backend_factories:
+                    self._backend_index = 0  # every voice failed to start: begin again from the top next time
             name = self.worker.backend_name if self.worker else "no audio backend"
             msg = f"Recovered from '{reason}' using {self.fallback_audio_device} ({name})."
             self.recovery_events.append(msg)
             return msg
+
+    def try_preferred_backend(self) -> Optional[str]:
+        """After a hang moved Kasa off the chosen voice, try the chosen voice again while nothing is speaking.
+        Returns a message when it came back, else None. Called from check_health about once a second."""
+        if self._left_preferred_at is None or self._backend_index == self._preferred_index:
+            return None
+        if time.monotonic() - self._left_preferred_at < self.retry_preferred_after_s:
+            return None
+        if self.current_utterance is not None:
+            return None
+        self._left_preferred_at = time.monotonic()  # whatever happens, wait before the next try
+        factory = self._backend_factories[self._preferred_index]
+        worker = BackendWorker(factory, on_idle=self._on_backend_idle)  # starts outside the lock
+        if worker.start_error is not None:
+            worker.close()
+            return None
+        with self._lock:
+            old, self.worker = self.worker, worker
+            self._backend_index = self._preferred_index
+            self._left_preferred_at = None
+            self._apply_voice_to_backend()
+            worker.set_volume(self.volume)
+        if old is not None:
+            old.close()
+        msg = f"Back on the chosen voice ({worker.backend_name})."
+        self.recovery_events.append(msg)
+        return msg
 
     # --------------------------------------------------------------- settings
     def adjust_rate(self, step: float) -> str:

@@ -128,10 +128,11 @@ Screenshots are never saved; they exist only for the moment of the request.
 | Kasa+Tab | Where am I: app, window, dialog, control, position |
 | Kasa+Up | Read the focused control again |
 | Kasa+T | Read the window title |
+| Kasa+Shift+T | Time, date and battery level |
 | Kasa+W | What changed (window and dialog changes) |
 | Kasa+Backspace | Last place you were |
 | Kasa+R | Repeat last spoken |
-| Kasa+Shift+R | Repeat what was interrupted |
+| Kasa+Ctrl+R | Repeat what was interrupted |
 | Kasa+Shift+Up / Down | Step back / forward through speech history |
 | Kasa+PageUp / PageDown | Faster / slower, one step per press (0 to 100 percent) |
 | Kasa+P | Punctuation level: none, some, most, all |

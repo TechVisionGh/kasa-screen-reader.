@@ -191,6 +191,26 @@ class ChordTracker:
         return None
 
 
+def hook_seems_lost(last_input_tick: int, last_hook_tick: int, now_tick: int, last_repair_tick: int,
+                    pointer_moved: bool, quiet_ms: int = 3000, repair_gap_ms: int = 10000) -> bool:
+    """True when Windows saw input but Kasa's keyboard hook has heard nothing for a while.
+
+    Windows silently removes a low-level hook that once answered too slowly; the screen reader then stops
+    hearing keys until it restarts. Ticks are GetTickCount values (milliseconds, wrapping at 2**32).
+    Mouse movement also counts as input, so a moving pointer is never taken as a sign of a lost hook, and
+    repairs are at least ``repair_gap_ms`` apart so mouse clicks or wheel turns cannot cause a repair loop.
+    """
+    if pointer_moved:
+        return False
+    wrap = 0xFFFFFFFF
+    input_after_hook = (last_input_tick - last_hook_tick) & wrap
+    if input_after_hook > wrap // 2 or input_after_hook < quiet_ms:
+        return False  # the hook heard input within the last few seconds of input: it is alive
+    if ((now_tick - last_input_tick) & wrap) > 5000:
+        return False  # only fresh input counts: someone is pressing keys right now and getting nothing
+    return ((now_tick - last_repair_tick) & wrap) >= repair_gap_ms
+
+
 class Win32KeyboardHook:  # pragma: no cover - Windows only
     WH_KEYBOARD_LL = 13
     WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_QUIT = 0x100, 0x101, 0x104, 0x105, 0x12
@@ -207,6 +227,10 @@ class Win32KeyboardHook:  # pragma: no cover - Windows only
         self.on_event = on_event
         self.thread_id = 0
         self._hook = None
+        self.last_hook_tick = 0
+        self.last_repair_tick = 0
+        self.repairs = 0
+        self._last_pointer = None
 
         class KBDLLHOOKSTRUCT(ctypes.Structure):
             _fields_ = [("vkCode", wintypes.DWORD), ("scanCode", wintypes.DWORD), ("flags", wintypes.DWORD),
@@ -234,13 +258,24 @@ class Win32KeyboardHook:  # pragma: no cover - Windows only
         u32.GetKeyboardLayout.restype = ctypes.c_void_p
         u32.ToUnicodeEx.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_ubyte), wintypes.LPWSTR,
                                     ctypes.c_int, wintypes.UINT, ctypes.c_void_p]
+        k32.GetTickCount.restype = wintypes.DWORD
+
+        class LASTINPUTINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+
+        self.LASTINPUTINFO = LASTINPUTINFO
+        u32.GetLastInputInfo.argtypes = [ctypes.POINTER(LASTINPUTINFO)]
+        u32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
         k32.GetModuleHandleW.restype = wintypes.HMODULE
         k32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
         self.u32, self.k32 = u32, k32
         self._proc = self.HOOKPROC(self._callback)  # keep a reference: GC would crash the hook
 
+    WM_APP_REHOOK = 0x8000 + 0x4B  # WM_APP + 'K'
+
     def _callback(self, n_code: int, w_param: int, l_param: int) -> int:
         try:
+            self.last_hook_tick = self.k32.GetTickCount()
             if n_code == 0:
                 kb = self.ctypes.cast(l_param, self.ctypes.POINTER(self.KBD)).contents
                 down = w_param in (self.WM_KEYDOWN, self.WM_SYSKEYDOWN)
@@ -280,15 +315,50 @@ class Win32KeyboardHook:  # pragma: no cover - Windows only
         self.u32.keybd_event(vk, 0, 0, 0)
         self.u32.keybd_event(vk, 0, 0x0002, 0)  # KEYEVENTF_KEYUP
 
-    def run(self) -> None:
-        """Install the hook and pump messages on this thread until stop()."""
-        self.thread_id = self.k32.GetCurrentThreadId()
+    def _install(self) -> None:
         self._hook = self.u32.SetWindowsHookExW(self.WH_KEYBOARD_LL, self._proc, self.k32.GetModuleHandleW(None), 0)
         if not self._hook:
             raise OSError(self.ctypes.get_last_error(), "SetWindowsHookExW failed")
+        self.last_hook_tick = self.k32.GetTickCount()
+
+    def check_alive(self) -> bool:
+        """Called about once a second from the watchdog thread. Asks the hook thread to reinstall the hook
+        when keys seem to have stopped reaching Kasa. Returns True when a repair was requested."""
+        if not self.thread_id or not self._hook:
+            return False
+        info = self.LASTINPUTINFO()
+        info.cbSize = self.ctypes.sizeof(info)
+        if not self.u32.GetLastInputInfo(self.ctypes.byref(info)):
+            return False
+        pt = self.wintypes.POINT()
+        self.u32.GetCursorPos(self.ctypes.byref(pt))
+        pointer = (pt.x, pt.y)
+        moved = self._last_pointer is not None and pointer != self._last_pointer
+        self._last_pointer = pointer
+        now = self.k32.GetTickCount()
+        if not hook_seems_lost(int(info.dwTime), self.last_hook_tick, now, self.last_repair_tick, moved):
+            return False
+        self.last_repair_tick = now
+        self.repairs += 1
+        self.u32.PostThreadMessageW(self.thread_id, self.WM_APP_REHOOK, 0, 0)
+        return True
+
+    def run(self) -> None:
+        """Install the hook and pump messages on this thread until stop()."""
+        self.thread_id = self.k32.GetCurrentThreadId()
+        self._install()
         msg = self.wintypes.MSG()
         try:
             while self.u32.GetMessageW(self.ctypes.byref(msg), None, 0, 0) > 0:
+                if msg.message == self.WM_APP_REHOOK and not msg.hWnd:
+                    old = self._hook
+                    try:
+                        self._install()  # the new hook first, so no key slips through
+                    except OSError:
+                        continue  # keep the old one
+                    if old:
+                        self.u32.UnhookWindowsHookEx(old)
+                    continue
                 self.u32.TranslateMessage(self.ctypes.byref(msg))
                 self.u32.DispatchMessageW(self.ctypes.byref(msg))
         finally:

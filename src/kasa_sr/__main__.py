@@ -6,7 +6,6 @@ import argparse
 import json
 import sys
 import traceback
-from datetime import datetime
 from typing import Optional
 
 from . import __app_name__, __version__
@@ -111,6 +110,7 @@ class KasaScreenReader:
         return started
 
     def _bind_core_commands(self) -> None:
+        from .core import status
         im, sp = self.input_manager, self.speech
         im.register_handler("where_am_i", self.place_tracker.where_am_i)
         im.register_handler("what_changed", self.place_tracker.what_changed)
@@ -121,6 +121,7 @@ class KasaScreenReader:
                             lambda: (r := sp.last_spoken) and r.original_text or "No previous utterance.")
         im.register_handler("repeat_interrupted",
                             lambda: (r := sp.last_interrupted) and r.original_text or "No interrupted utterance.")
+        im.register_handler("time_and_battery", status.time_and_battery)
         im.register_handler("reset_speech", lambda: (sp.reset_speech(), "")[1])
         im.register_handler("cycle_studio_voice", lambda: f"Voice switched to {sp.cycle_preset()}")
         im.register_handler("speech_rate_up", lambda: sp.adjust_rate(+0.1))
@@ -285,15 +286,23 @@ def _log_path():
     return default_config_dir() / "kasa.log"
 
 
+_LOG = None
+
+
 def _write_log(msg: str) -> None:
-    """Diagnostics only: errors and timings, never screen content."""
-    try:
-        p = _log_path()
-        p.parent.mkdir(parents=True, exist_ok=True)
-        with p.open("a", encoding="utf-8") as fh:
-            fh.write(f"{datetime.now().isoformat(timespec='seconds')} {msg}\n")
-    except OSError:
-        pass
+    """Diagnostics only: errors and timings, never screen content. Written on its own thread (core.logwriter)."""
+    global _LOG
+    if _LOG is None:
+        import atexit
+        from .core.logwriter import LogWriter
+        _LOG = LogWriter(_log_path())
+        atexit.register(_close_log)  # every way out, not only the screen reader loop, saves what is queued
+    _LOG.write(msg)
+
+
+def _close_log() -> None:
+    if _LOG is not None:
+        _LOG.close()
 
 
 def _single_instance() -> bool:
@@ -346,7 +355,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         if args.list_voices or args.say:
             backend = sr.start_speech(args.driver)
             if args.driver and backend != args.driver:
-                print(f"Driver '{args.driver}' could not start: {'; '.join(sr.speech.recovery_events[-2:])}")
+                print(f"Driver '{args.driver}' could not start: {'; '.join(list(sr.speech.recovery_events)[-2:])}")
             if args.list_voices:
                 print("Voice presets:")
                 for idx, v in enumerate(sr.speech.studio.list_voices(), start=1):
@@ -411,9 +420,16 @@ def main(argv: Optional[list[str]] = None) -> int:
                 _fallback_say("Kasa Screen Reader is already running.")
                 return 0
             from .platform_win.runtime import WindowsRuntime
-            _write_log(f"start {__version__} safe_mode={args.safe_mode}")
+            from .core import run_marker
+            previous = run_marker.begin(default_config_dir(), __version__)
+            _write_log(f"start {__version__} safe_mode={args.safe_mode}"
+                       + (f" (last run did not close: {previous})" if previous else ""))
             try:
-                return WindowsRuntime(sr, log=_write_log).run()
+                runtime = WindowsRuntime(sr, log=_write_log)
+                runtime.startup_notice = run_marker.notice(previous)
+                code = runtime.run()
+                run_marker.end(default_config_dir())  # closed normally
+                return code
             except Exception:
                 _write_log("runtime crashed:\n" + traceback.format_exc())
                 _fallback_say("Kasa Screen Reader stopped because of an error. Start Kasa Screen Reader Safe Mode "
@@ -421,6 +437,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 return 1
             finally:
                 save_settings(sr.capture_settings())
+                _close_log()
 
         print(sr.startup())
         if sys.platform != "win32":

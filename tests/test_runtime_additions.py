@@ -67,6 +67,14 @@ class TestSpeechEngineFixes(unittest.TestCase):
         time.sleep(0.4)
         msg = e.check_health()
         self.assertIsNotNone(msg)
+        # First hang: the same voice is restarted, because a fresh copy usually works.
+        self.assertEqual(e.worker.backend_name, "hang")
+        e.worker.hang_timeout_s = 0.2
+        e.finish_current()
+        e.speak("This hangs again", priority=SpeechPriority.DIRECT_REQUEST)
+        time.sleep(0.4)
+        self.assertIsNotNone(e.check_health())
+        # The same voice hung twice in a row: Kasa moves on to the next one.
         self.assertEqual(e.worker.backend_name, "console")
         e.finish_current()
         e.speak("Back again", priority=SpeechPriority.DIRECT_REQUEST)

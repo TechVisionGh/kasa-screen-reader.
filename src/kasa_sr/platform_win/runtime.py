@@ -34,12 +34,17 @@ _TEXT_ROLES = {Role.EDIT, Role.DOCUMENT, Role.COMBOBOX, Role.TERMINAL} if hasatt
     {Role.EDIT, Role.DOCUMENT, Role.COMBOBOX}
 
 
+
+# Key actions handled on their own thread so they always work at once.
+URGENT_ACTIONS = frozenset({"stop_speech", "pause_resume_speech"})
+
 class WindowsRuntime:  # pragma: no cover - drives real Windows APIs
     def __init__(self, sr: "KasaScreenReader", log=None) -> None:
         self.sr = sr
         self.log = log or (lambda msg: None)
         self._stop = threading.Event()
         self._commands: "queue.Queue[tuple]" = queue.Queue()
+        self._urgent: "queue.Queue[str]" = queue.Queue()
         self._last_window = ""
         self.hook = None
         self._wake = threading.Event()  # set on every key so focus is checked immediately
@@ -197,7 +202,10 @@ class WindowsRuntime:  # pragma: no cover - drives real Windows APIs
                 self._last_nav_vk = int(action.split(":")[1])
             except ValueError:
                 pass
-        self._commands.put((gesture, action))
+        if action in URGENT_ACTIONS and not gesture:
+            self._urgent.put(action)  # Ctrl and Shift act at once, even while a slow command is running
+        else:
+            self._commands.put((gesture, action))
         self._wake.set()
 
     def _focus_state(self):
@@ -220,6 +228,21 @@ class WindowsRuntime:  # pragma: no cover - drives real Windows APIs
         if res.caret_unit is not None:
             self._caret_requests.put(res.caret_unit)
             self._wake.set()
+
+    def _urgent_worker(self) -> None:
+        """Stop and pause speech on their own thread: never queued behind OCR, AI or a slow program."""
+        while not self._stop.is_set():
+            try:
+                action = self._urgent.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            try:
+                if action == "stop_speech":
+                    self.sr.speech.stop()
+                elif action == "pause_resume_speech":
+                    self.sr.speech.pause_or_resume()
+            except Exception:
+                self.log("urgent key error:\n" + traceback.format_exc())
 
     def _dispatcher(self) -> None:
         while not self._stop.is_set():
@@ -1191,6 +1214,9 @@ class WindowsRuntime:  # pragma: no cover - drives real Windows APIs
     def _watchdog(self) -> None:
         while not self._stop.wait(1.0):
             try:
+                hook = getattr(self, "hook", None)
+                if hook is not None and hook.check_alive():
+                    self.log(f"keyboard hook was not hearing keys: reinstalled (repair {hook.repairs})")
                 msg = self.sr.speech.check_health()
                 if msg:
                     self.log(msg)
@@ -1242,13 +1268,15 @@ class WindowsRuntime:  # pragma: no cover - drives real Windows APIs
             self.chat = None
             self.log("WhatsApp support failed to start:\n" + traceback.format_exc())
         threads = [threading.Thread(target=f, name=n, daemon=True) for f, n in (
-            (self._dispatcher, "kasa-dispatch"), (self._focus_watcher, "kasa-focus"),
-            (self._watchdog, "kasa-watchdog"))]
+            (self._dispatcher, "kasa-dispatch"), (self._urgent_worker, "kasa-urgent"),
+            (self._focus_watcher, "kasa-focus"), (self._watchdog, "kasa-watchdog"))]
         for t in threads:
             t.start()
 
         boundary = sr.platform.check_security_boundary()
         self.say("Kasa ready.", SpeechPriority.DIRECT_REQUEST)
+        if getattr(self, "startup_notice", ""):
+            self.say(self.startup_notice, SpeechPriority.DIRECT_REQUEST)
         self._startup_done.set()  # the focus thread now says where you are, after this message
         if sr.settings.check_updates and not getattr(self, "safe_mode", False):
             self._update_check_later()

@@ -508,14 +508,44 @@ class UIAReader:  # pragma: no cover - requires Windows + comtypes
             self.last_error = f"WinEvent focus not usable: {exc}"
             return None
 
+    def _search_near_last_focus(self, cond) -> Any:
+        """Arrowing through a list moves focus to a neighbour, so look two levels above the last focused item
+        first: a few dozen elements instead of the whole web view (about 70 ms per key in WhatsApp)."""
+        last = getattr(self, "_deep_el", None)
+        if last is None:
+            return None
+        try:
+            walker = self._uia.ControlViewWalker
+            area = walker.GetParentElement(last)
+            if area:
+                grand = walker.GetParentElement(area)
+                if grand and not self._is_host(grand):
+                    area = grand
+            if not area or self._is_host(area):
+                return None
+            found = area.FindAll(4, cond)
+            best = None
+            for i in range(found.Length if found else 0):
+                el = found.GetElement(i)
+                if not self._is_host(el):
+                    best = el
+            return best
+        except Exception:
+            return None  # the old item is gone: fall back to the full search
+
     def _find_keyboard_focus(self) -> Any:
         try:
+            import time as _time
+            t0 = _time.monotonic()
+            cond = self._uia.CreatePropertyCondition(30008, True)  # HasKeyboardFocus
+            near = self._search_near_last_focus(cond)
+            if near is not None:
+                self.last_error = (f"keyboard focus search: near last item, "
+                                   f"{int((_time.monotonic() - t0) * 1000)} ms")
+                return near
             from .winevents import foreground_window
             # Search only inside the web view when there is one: the whole window took 2.7 s in WhatsApp.
             top = getattr(self, "_webview_el", None) or self._uia.ElementFromHandle(foreground_window())
-            cond = self._uia.CreatePropertyCondition(30008, True)  # HasKeyboardFocus
-            import time as _time
-            t0 = _time.monotonic()
             found = top.FindAll(4, cond)  # TreeScope_Descendants
             best = None
             n = found.Length if found else 0
