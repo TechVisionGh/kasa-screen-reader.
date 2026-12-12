@@ -1,6 +1,6 @@
 {
-  "version": "0.15.1",
-  "url": "https://raw.githubusercontent.com/TechVisionGh/kasa-screen-reader/111c095321fd092139d641689cf44422aa3d99e2/releases/KasaSetup-latest.exe",
-  "sha256": "594ec481acdcbcce03127cf0a97913fff51a20522347e02eaa0e8ae823dfd630",
-  "notes": "Eloquence now has the AltIBMTTSDictionaries word fixes built in, so words sound right from the first start."
+  "version": "0.15.2",
+  "url": "https://raw.githubusercontent.com/TechVisionGh/kasa-screen-reader/ff8f56e7f7e5744de3892bbaff104acb27c76617/releases/KasaSetup-latest.exe",
+  "sha256": "cfb30a1ba5781457e3360895558834fab2b0c0ed2571c62a5346ac7fe6c1c388",
+  "notes": "Steadier speech: a voice that stops is restarted, and Kasa returns to your chosen voice. Ctrl stops speech at once. Kasa+Shift+T says the time and battery. Repeat interrupted speech is now Kasa+Ctrl+R."
 }
