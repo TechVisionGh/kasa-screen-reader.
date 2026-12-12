@@ -1,0 +1,6 @@
+{
+  "version": "0.15.1",
+  "url": "https://raw.githubusercontent.com/TechVisionGh/kasa-screen-reader/111c095321fd092139d641689cf44422aa3d99e2/releases/KasaSetup-latest.exe",
+  "sha256": "594ec481acdcbcce03127cf0a97913fff51a20522347e02eaa0e8ae823dfd630",
+  "notes": "Eloquence now has the AltIBMTTSDictionaries word fixes built in, so words sound right from the first start."
+}
