@@ -1,0 +1,50 @@
+name: Kasa Screen Reader CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  test-cross-platform:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run unit tests
+        env:
+          PYTHONPATH: src
+        run: python -m unittest discover -s tests -v
+      - name: Verify CLI entry point
+        env:
+          PYTHONPATH: src
+        run: |
+          python -m kasa_sr --list-voices
+          python -m kasa_sr --diag
+
+  build-windows-exe:
+    runs-on: windows-latest
+    needs: test-cross-platform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+      - name: Build exe and installer
+        shell: pwsh
+        run: ./scripts/build_windows.ps1 -Arch x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KasaScreenReader-windows-x64
+          path: |
+            dist/KasaScreenReader/
+            dist/KasaSetup-*.exe
+            dist/KasaScreenReader.sha256
